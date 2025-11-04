@@ -1,0 +1,76 @@
+{
+  "Comment": "NETRA Q Incident Response Workflow",
+  "StartAt": "PolicyCheck",
+  "States": {
+    "PolicyCheck": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-control-bridge",
+      "Next": "IfAuto",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ]
+    },
+    "IfAuto": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.policy_allowed",
+          "BooleanEquals": true,
+          "Next": "ExecuteActions"
+        }
+      ],
+      "Default": "RequestApproval"
+    },
+    "ExecuteActions": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "ExecuteBlockIP",
+          "States": {
+            "ExecuteBlockIP": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-execute-block-ip",
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "ExecuteRateLimit", 
+          "States": {
+            "ExecuteRateLimit": {
+              "Type": "Task",
+              "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-execute-rate-limit",
+              "End": true
+            }
+          }
+        }
+      ],
+      "Next": "RecordExplainability"
+    },
+    "RequestApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-create-approval",
+      "Next": "WaitForApproval"
+    },
+    "WaitForApproval": {
+      "Type": "Wait",
+      "Seconds": 300,
+      "Next": "CheckApprovalStatus"
+    },
+    "CheckApprovalStatus": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-check-approval",
+      "Next": "RecordExplainability"
+    },
+    "RecordExplainability": {
+      "Type": "Task",
+      "Resource": "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:netra-q-record-explainability",
+      "End": true
+    }
+  }
+}

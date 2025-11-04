@@ -1,0 +1,57 @@
+{
+  "application_config": {
+    "display_name": "NETRA Q Incident Orchestration Agent",
+    "description": "AI-powered incident analysis and response orchestration for NETRA network threat detection system",
+    "identity_center_instance_arn": "${IDENTITY_CENTER_INSTANCE_ARN}",
+    "encryption_configuration": {
+      "kms_key_id": "alias/aws/qbusiness"
+    },
+    "attachments_configuration": {
+      "attachments_control_mode": "ENABLED"
+    }
+  },
+  "knowledge_base_config": {
+    "display_name": "NETRA Historical Incidents",
+    "description": "Historical incident data for RAG-enhanced analysis",
+    "type": "NATIVE_INDEX",
+    "opensearch_index": "netra-incidents",
+    "boosting_override": {
+      "string_attribute_boosting_override": {
+        "attack_vector": "HIGH",
+        "threat_class": "HIGH",
+        "mitigation_effectiveness": "MEDIUM",
+        "incident_summary": "MEDIUM"
+      },
+      "number_attribute_boosting_override": {
+        "anomaly_score": "HIGH",
+        "confidence": "HIGH"
+      },
+      "date_attribute_boosting_override": {
+        "timestamp": "LOW"
+      }
+    }
+  },
+  "prompt_templates": {
+    "incident_analysis": {
+      "name": "NETRA Incident Analysis Template",
+      "description": "Main template for analyzing NETRA security incidents",
+      "version": "1.0"
+    },
+    "action_recommendation": {
+      "name": "Action Recommendation Template", 
+      "description": "Template for recommending specific mitigation actions",
+      "version": "1.0"
+    },
+    "explainability_summary": {
+      "name": "Explainability Summary Template",
+      "description": "Template for generating human-readable explanations",
+      "version": "1.0"
+    }
+  },
+  "rag_configuration": {
+    "max_results": 5,
+    "confidence_threshold": 0.7,
+    "semantic_search_enabled": true,
+    "vector_embedding_model": "amazon.titan-embed-text-v1"
+  }
+}

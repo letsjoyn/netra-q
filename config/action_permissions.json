@@ -1,0 +1,10 @@
+{
+  "block_ip": "auto",
+  "rate_limit": "auto",
+  "update_waf_rule": "manual",
+  "scale_service": "auto",
+  "terminate_instance": "manual",
+  "reconfigure_lb": "manual",
+  "deploy_patch": "manual",
+  "quarantine_host": "manual"
+}

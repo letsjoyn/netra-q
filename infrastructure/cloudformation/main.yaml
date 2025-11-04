@@ -1,0 +1,378 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'NETRA Q Incident Analysis and Response System Infrastructure'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: 'dev'
+    AllowedValues: ['dev', 'staging', 'prod']
+  
+  NetraApiEndpoint:
+    Type: String
+    Description: 'NETRA API endpoint URL'
+    Default: 'https://api.netra.example.com'
+  
+  QApplicationId:
+    Type: String
+    Description: 'Amazon Q Application ID (leave empty to create new)'
+    Default: ''
+  
+  IdentityCenterInstanceArn:
+    Type: String
+    Description: 'AWS SSO Identity Center Instance ARN'
+    Default: ''
+  
+  OpenSearchEndpoint:
+    Type: String
+    Description: 'OpenSearch endpoint for RAG integration'
+    Default: ''
+
+Conditions:
+  CreateQApplication: !Equals [!Ref QApplicationId, '']
+
+Resources:
+  # Amazon Q Application (conditional creation)
+  QBusinessApplication:
+    Type: AWS::QBusiness::Application
+    Condition: CreateQApplication
+    Properties:
+      DisplayName: 'NETRA Q Incident Orchestration Agent'
+      Description: 'AI-powered incident analysis and response orchestration for NETRA network threat detection system'
+      IdentityCenterInstanceArn: !Ref IdentityCenterInstanceArn
+      EncryptionConfiguration:
+        KmsKeyId: 'alias/aws/qbusiness'
+      AttachmentsConfiguration:
+        AttachmentsControlMode: 'ENABLED'
+
+  # Q Application Service Role
+  QApplicationServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'netra-q-application-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: qbusiness.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: QApplicationPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - opensearch:ESHttpGet
+                  - opensearch:ESHttpPost
+                Resource: !Sub 'arn:aws:es:${AWS::Region}:${AWS::AccountId}:domain/netra-incidents/*'
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${IncidentLogsBucket}/*'
+                  - !Sub 'arn:aws:s3:::${ExplainabilityBucket}/*'
+
+  # Q Knowledge Base Retriever
+  QKnowledgeBaseRetriever:
+    Type: AWS::QBusiness::Retriever
+    Condition: CreateQApplication
+    Properties:
+      ApplicationId: !Ref QBusinessApplication
+      DisplayName: 'NETRA Historical Incidents'
+      Type: 'NATIVE_INDEX'
+      Configuration:
+        NativeIndexConfiguration:
+          IndexId: 'netra-incidents'
+          BoostingOverride:
+            StringAttributeBoostingOverride:
+              attack_vector: 'HIGH'
+              threat_class: 'HIGH'
+              mitigation_effectiveness: 'MEDIUM'
+              incident_summary: 'MEDIUM'
+            NumberAttributeBoostingOverride:
+              anomaly_score: 'HIGH'
+              confidence: 'HIGH'
+            DateAttributeBoostingOverride:
+              timestamp: 'LOW'
+
+  # S3 Buckets
+  IncidentLogsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'netra-q-incident-logs-${Environment}-${AWS::AccountId}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ExplainabilityBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'netra-q-explainability-${Environment}-${AWS::AccountId}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # Kinesis Data Stream
+  NetraAlertStream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name: !Sub 'netra-q-alerts-${Environment}'
+      ShardCount: 2
+      RetentionPeriodHours: 24
+
+  # Lambda Execution Role
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'netra-q-lambda-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole
+      Policies:
+        - PolicyName: NetraQPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${IncidentLogsBucket}/*'
+                  - !Sub 'arn:aws:s3:::${ExplainabilityBucket}/*'
+              - Effect: Allow
+                Action:
+                  - states:StartExecution
+                  - states:DescribeExecution
+                Resource: !Sub 'arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:netra-q-incident-response-${Environment}'
+              - Effect: Allow
+                Action:
+                  - qbusiness:ChatSync
+                  - qbusiness:GetApplication
+                  - qbusiness:GetRetriever
+                  - qbusiness:Retrieve
+                Resource: 
+                  - !If 
+                    - CreateQApplication
+                    - !Sub 'arn:aws:qbusiness:${AWS::Region}:${AWS::AccountId}:application/${QBusinessApplication}'
+                    - !Sub 'arn:aws:qbusiness:${AWS::Region}:${AWS::AccountId}:application/${QApplicationId}'
+                  - !If
+                    - CreateQApplication
+                    - !Sub 'arn:aws:qbusiness:${AWS::Region}:${AWS::AccountId}:application/${QBusinessApplication}/retriever/*'
+                    - !Sub 'arn:aws:qbusiness:${AWS::Region}:${AWS::AccountId}:application/${QApplicationId}/retriever/*'
+              - Effect: Allow
+                Action:
+                  - wafv2:UpdateWebACL
+                  - wafv2:UpdateRuleGroup
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - autoscaling:UpdateAutoScalingGroup
+                  - autoscaling:DescribeAutoScalingGroups
+                Resource: '*'
+
+  # Lambda Functions
+  KinesisConsumerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'netra-q-kinesis-consumer-${Environment}'
+      Runtime: python3.9
+      Handler: src.lambdas.kinesis_consumer.lambda_handler
+      Code:
+        ZipFile: |
+          # Placeholder - actual code would be deployed via CI/CD
+          def lambda_handler(event, context):
+              return {'statusCode': 200}
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      Environment:
+        Variables:
+          STEP_FUNCTION_ARN: !Sub 'arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:netra-q-incident-response-${Environment}'
+          S3_BUCKET_NAME: !Ref IncidentLogsBucket
+          Q_APPLICATION_ID: !If [CreateQApplication, !Ref QBusinessApplication, !Ref QApplicationId]
+          OPENSEARCH_ENDPOINT: !Ref OpenSearchEndpoint
+          ENVIRONMENT: !Ref Environment
+
+  ControlBridgeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'netra-q-control-bridge-${Environment}'
+      Runtime: python3.9
+      Handler: src.lambdas.control_bridge.lambda_handler
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {'policy_allowed': True, 'actions': []}
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          S3_BUCKET_NAME: !Ref IncidentLogsBucket
+
+  ExecuteBlockIPFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'netra-q-execute-block-ip-${Environment}'
+      Runtime: python3.9
+      Handler: src.lambdas.execute_block_ip.lambda_handler
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {'status': 'completed'}
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+
+  RecordExplainabilityFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'netra-q-record-explainability-${Environment}'
+      Runtime: python3.9
+      Handler: src.lambdas.record_explainability.lambda_handler
+      Code:
+        ZipFile: |
+          def lambda_handler(event, context):
+              return {'status': 'success'}
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      Environment:
+        Variables:
+          S3_BUCKET_NAME: !Ref ExplainabilityBucket
+
+  # Step Functions State Machine
+  StepFunctionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: StepFunctionsExecutionPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ControlBridgeFunction.Arn
+                  - !GetAtt ExecuteBlockIPFunction.Arn
+                  - !GetAtt RecordExplainabilityFunction.Arn
+
+  IncidentResponseStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub 'netra-q-incident-response-${Environment}'
+      RoleArn: !GetAtt StepFunctionsRole.Arn
+      DefinitionString: !Sub |
+        {
+          "Comment": "NETRA Q Incident Response Workflow",
+          "StartAt": "PolicyCheck",
+          "States": {
+            "PolicyCheck": {
+              "Type": "Task",
+              "Resource": "${ControlBridgeFunction.Arn}",
+              "Next": "IfAuto"
+            },
+            "IfAuto": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.policy_allowed",
+                  "BooleanEquals": true,
+                  "Next": "ExecuteActions"
+                }
+              ],
+              "Default": "RecordExplainability"
+            },
+            "ExecuteActions": {
+              "Type": "Task",
+              "Resource": "${ExecuteBlockIPFunction.Arn}",
+              "Next": "RecordExplainability"
+            },
+            "RecordExplainability": {
+              "Type": "Task",
+              "Resource": "${RecordExplainabilityFunction.Arn}",
+              "End": true
+            }
+          }
+        }
+
+  # Kinesis Event Source Mapping
+  KinesisEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    DependsOn: 
+      - KinesisConsumerFunction
+      - NetraAlertStream
+    Properties:
+      EventSourceArn: !GetAtt NetraAlertStream.Arn
+      FunctionName: !GetAtt KinesisConsumerFunction.Arn
+      StartingPosition: LATEST
+      BatchSize: 10
+
+  # SNS Topic for notifications
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'netra-q-notifications-${Environment}'
+      DisplayName: 'NETRA Q System Notifications'
+
+Outputs:
+  QApplicationId:
+    Description: 'Amazon Q Application ID'
+    Value: !If [CreateQApplication, !Ref QBusinessApplication, !Ref QApplicationId]
+    Export:
+      Name: !Sub '${AWS::StackName}-QApplicationId'
+
+  QKnowledgeBaseRetrieverId:
+    Description: 'Q Knowledge Base Retriever ID'
+    Value: !If [CreateQApplication, !Ref QKnowledgeBaseRetriever, 'N/A']
+    Export:
+      Name: !Sub '${AWS::StackName}-QRetriever'
+
+  KinesisStreamName:
+    Description: 'Kinesis stream for NETRA alerts'
+    Value: !Ref NetraAlertStream
+    Export:
+      Name: !Sub '${AWS::StackName}-KinesisStream'
+
+  StateMachineArn:
+    Description: 'Step Functions state machine ARN'
+    Value: !Ref IncidentResponseStateMachine
+    Export:
+      Name: !Sub '${AWS::StackName}-StateMachine'
+
+  IncidentLogsBucket:
+    Description: 'S3 bucket for incident logs'
+    Value: !Ref IncidentLogsBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-IncidentBucket'
+
+  ExplainabilityBucket:
+    Description: 'S3 bucket for explainability logs'
+    Value: !Ref ExplainabilityBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-ExplainabilityBucket'
